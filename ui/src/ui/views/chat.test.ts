@@ -1997,6 +1997,24 @@ describe("chat composer IME composition", () => {
 });
 
 describe("chat slash menu accessibility", () => {
+  function installAnimationFrameQueue() {
+    const frameCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      vi.fn((callback: FrameRequestCallback) => {
+        frameCallbacks.push(callback);
+        return frameCallbacks.length;
+      }),
+    );
+    return {
+      flush() {
+        for (const callback of frameCallbacks.splice(0)) {
+          callback(0);
+        }
+      },
+    };
+  }
+
   function inputDraft(container: HTMLElement, value: string) {
     const textarea = container.querySelector<HTMLTextAreaElement>("textarea");
     expect(textarea).toBeInstanceOf(HTMLTextAreaElement);
@@ -2008,6 +2026,21 @@ describe("chat slash menu accessibility", () => {
     const textarea = container.querySelector<HTMLTextAreaElement>("textarea");
     expect(textarea).toBeInstanceOf(HTMLTextAreaElement);
     textarea!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  }
+
+  function installScrollIntoViewMock(scrollIntoView: ReturnType<typeof vi.fn>) {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value: scrollIntoView,
+    });
+    return () => {
+      if (descriptor) {
+        Object.defineProperty(HTMLElement.prototype, "scrollIntoView", descriptor);
+        return;
+      }
+      delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    };
   }
 
   it("keeps plain draft input local until send while suggestions are closed", () => {
@@ -2437,6 +2470,52 @@ describe("chat slash menu accessibility", () => {
     expect(announcementText).toBe(expectedAnnouncement);
   });
 
+  it("scrolls the active command suggestion into view during keyboard navigation", async () => {
+    let draft = "";
+    const onDraftChange = vi.fn((next: string) => {
+      draft = next;
+    });
+    let container = renderChatView({ draft, onDraftChange });
+
+    inputDraft(container, "/");
+    container = renderChatView({ draft, onDraftChange });
+    document.body.append(container);
+
+    const scrollIntoView = vi.fn();
+    const firstActiveId = container
+      .querySelector<HTMLTextAreaElement>("textarea")
+      ?.getAttribute("aria-activedescendant");
+    const firstActiveOption = firstActiveId
+      ? container.querySelector<HTMLElement>(`#${firstActiveId}`)
+      : null;
+    const restoreScrollIntoView = installScrollIntoViewMock(scrollIntoView);
+    const frames = installAnimationFrameQueue();
+    try {
+      keydownComposer(container, "ArrowDown");
+      const nextContainer = renderChatView({ draft, onDraftChange });
+      container.remove();
+      container = nextContainer;
+      document.body.append(container);
+      frames.flush();
+
+      const nextActiveId = container
+        .querySelector<HTMLTextAreaElement>("textarea")
+        ?.getAttribute("aria-activedescendant");
+      const nextActiveOption = nextActiveId
+        ? container.querySelector<HTMLElement>(`#${nextActiveId}`)
+        : null;
+
+      expect(nextActiveOption).toBeInstanceOf(HTMLElement);
+      expect(nextActiveOption).not.toBe(firstActiveOption);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView.mock.instances[0]).toBe(nextActiveOption);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    } finally {
+      container.remove();
+      restoreScrollIntoView();
+    }
+  });
+
   it("wires fixed argument suggestions with command-and-argument option ids", () => {
     let draft = "";
     const onDraftChange = vi.fn((next: string) => {
@@ -2454,6 +2533,46 @@ describe("chat slash menu accessibility", () => {
     expect(listbox?.getAttribute("aria-label")).toBe("Command arguments");
     expect(activeId).toBe("chat-slash-option-arg-tools-compact");
     expect(listbox?.querySelector(`#${activeId}`)?.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("scrolls the active argument suggestion into view during keyboard navigation", async () => {
+    let draft = "";
+    const onDraftChange = vi.fn((next: string) => {
+      draft = next;
+    });
+    let container = renderChatView({ draft, onDraftChange });
+
+    inputDraft(container, "/tools ");
+    container = renderChatView({ draft, onDraftChange });
+    document.body.append(container);
+
+    const scrollIntoView = vi.fn();
+    const restoreScrollIntoView = installScrollIntoViewMock(scrollIntoView);
+    const frames = installAnimationFrameQueue();
+    try {
+      keydownComposer(container, "ArrowDown");
+      const nextContainer = renderChatView({ draft, onDraftChange });
+      container.remove();
+      container = nextContainer;
+      document.body.append(container);
+      frames.flush();
+
+      const nextActiveId = container
+        .querySelector<HTMLTextAreaElement>("textarea")
+        ?.getAttribute("aria-activedescendant");
+      const nextActiveOption = nextActiveId
+        ? container.querySelector<HTMLElement>(`#${nextActiveId}`)
+        : null;
+
+      expect(nextActiveId).toBe("chat-slash-option-arg-tools-verbose");
+      expect(nextActiveOption).toBeInstanceOf(HTMLElement);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView.mock.instances[0]).toBe(nextActiveOption);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    } finally {
+      container.remove();
+      restoreScrollIntoView();
+    }
   });
 
   it("clears active descendant when suggestions close", () => {
